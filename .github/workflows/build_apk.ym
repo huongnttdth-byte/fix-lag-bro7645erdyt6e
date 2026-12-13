@@ -1,0 +1,151 @@
+
+name: Build CyberGameSpace APK V5
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Extract Android Project
+        shell: bash
+        run: |
+          set -e
+
+          if [ -f "CyberGameSpace_Android_Project_FIXED.zip" ]; then
+            ZIP="CyberGameSpace_Android_Project_FIXED.zip"
+          elif [ -f "CyberGameSpace_Android_Project.zip" ]; then
+            ZIP="CyberGameSpace_Android_Project.zip"
+          else
+            echo "No ZIP found. Checking extracted source."
+            ZIP=""
+          fi
+
+          if [ -n "$ZIP" ]; then
+            unzip -t "$ZIP"
+            mkdir -p extracted
+            unzip -o "$ZIP" -d extracted
+          fi
+
+      - name: Find Android Project
+        id: project
+        shell: bash
+        run: |
+          set -e
+
+          SETTINGS=$(find . -name settings.gradle.kts -type f -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::Android project not found"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project found: $PROJECT_DIR"
+
+          test -f "$PROJECT_DIR/app/build.gradle.kts"
+
+          ls -la "$PROJECT_DIR"
+
+      - name: Fix Shizuku AIDL
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          AIDL=$(find app/src -name IPrivilegedShell.aidl -type f -print -quit)
+
+          if [ -n "$AIDL" ]; then
+            sed -i 's/String execute(String command);/String execute(String command) = 0;/' "$AIDL"
+            echo "AIDL configuration:"
+            cat "$AIDL"
+          fi
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK 35
+        shell: bash
+        run: |
+          sdkmanager --version
+          sdkmanager "platform-tools"
+          sdkmanager "platforms;android-35"
+          sdkmanager "build-tools;35.0.0"
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+
+      - name: Configure Android Project
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          SDK_PATH="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK_PATH" ]; then
+            echo "::error::Android SDK path not found"
+            exit 1
+          fi
+
+          printf 'sdk.dir=%s\n' "$SDK_PATH" > local.properties
+
+          java -version
+          gradle --version
+          cat local.properties
+
+      - name: Build Android APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --no-build-cache \
+            --stacktrace \
+            --console=plain \
+            -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8" \
+            2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+
+      - name: Verify APK
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          test -f app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: CyberGameSpace-APK
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Build Log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Build-Error-Log
+          path: build-log.txt
+          if-no-files-found: ignore
+          retention-days: 7
